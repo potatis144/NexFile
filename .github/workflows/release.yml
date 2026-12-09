@@ -1,0 +1,47 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: npm ci
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: NexFile v__VERSION__
+          releaseBody: |
+            Windows installer for NexFile.
+
+            Download the `-setup.exe` asset below. Requires Windows 10 or 11 and the
+            WebView2 runtime (preinstalled on Windows 11).
+
+            The installer is unsigned, so Windows SmartScreen may warn. This build has
+            no automatic updates; check this page for new versions.
+          releaseDraft: false
+          prerelease: false
+          args: --bundles nsis
