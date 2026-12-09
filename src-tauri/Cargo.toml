@@ -3,6 +3,7 @@ name = "nexfile"
 version = "0.1.0"
 description = "NexFile - a modern two-pane Windows file navigator"
 authors = ["NexFile contributors"]
+license = "MIT"
 edition = "2021"
 rust-version = "1.82"
 

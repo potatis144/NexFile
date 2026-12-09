@@ -119,3 +119,7 @@ and stream progress events to the panel.
 - Miller columns, dragging out to Explorer, the native "More options" shell menu (WinRAR,
   7-Zip and other shell extensions) and archive handling are still open.
 
+## License
+
+MIT © 2026 Potatis
+
