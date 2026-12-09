@@ -8,6 +8,14 @@ Status: **M2.5 — Settings**. Browsing, navigation, sorting, selection, filteri
 live refresh, file operations, transfers, clipboard interop, drag and drop, context menus and a
 full settings tab work. Miller columns, preview, and the native shell-menu fallback are next.
 
+## Screenshots
+
+![NexFile dual-pane file manager in dark theme](img/nexfile-main.png)
+
+| Appearance settings | Light theme |
+| --- | --- |
+| ![NexFile settings tab](img/nexfile-settings.png) | ![NexFile in light theme](img/nexfile-light.png) |
+
 ## Requirements
 
 - Windows 10 (1809+) or Windows 11
