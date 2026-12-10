@@ -1,26 +1,30 @@
 import {
   checkConflicts,
+  createArchive,
   createFolder,
   deletePaths,
+  extractArchive,
   openPath,
-  openProperties,
   openTerminal,
   openWith,
   readClipboardFiles,
   renamePath,
   revealPath,
   writeClipboardFiles,
+  type ArchiverInfo,
   type ConflictPolicy,
   type Entry,
 } from "./ipc/api";
+import { archivers } from "./state/archivers.svelte";
 import { clipboard } from "./state/clipboard.svelte";
 import { dialog } from "./state/dialog.svelte";
+import { properties } from "./state/properties.svelte";
 import { transfers } from "./state/transfers.svelte";
 import type { MenuItem } from "./state/ui.svelte";
 import { ui } from "./state/ui.svelte";
 import type { Tab } from "./state/workspace.svelte";
 import { copyText } from "./util/clipboard";
-import { joinPath, samePath } from "./util/format";
+import { basename, joinPath, samePath } from "./util/format";
 import { settings } from "./state/settings.svelte";
 
 function message(error: unknown, fallback: string): string {
@@ -132,8 +136,9 @@ export async function pasteInto(tab: Tab) {
   });
 }
 
-export function deleteSelection(tab: Tab, invert = false) {
-  const permanent = settings.data.deleteMode === "permanent" ? !invert : invert;
+export function deleteSelection(tab: Tab, invert = false, forcePermanent?: boolean) {
+  const permanent =
+    forcePermanent ?? (settings.data.deleteMode === "permanent" ? !invert : invert);
   const paths = selectionOf(tab).map((entry) => entry.path);
   if (!paths.length) return;
 
@@ -204,6 +209,97 @@ function copyPaths(entries: Entry[]) {
   });
 }
 
+export function copyCurrentPath(tab: Tab) {
+  const entries = selectionOf(tab);
+  if (entries.length) {
+    copyPaths(entries);
+    return;
+  }
+  void copyText(tab.path).then((ok) => {
+    if (!ok) ui.notify("Could not copy the path");
+  });
+}
+
+const ARCHIVE_EXTENSIONS = new Set([
+  "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "zst", "cab", "iso",
+]);
+
+function isArchive(entry: Entry): boolean {
+  return !entry.isDir && ARCHIVE_EXTENSIONS.has(entry.ext.toLowerCase());
+}
+
+function promptArchive(tab: Tab, entries: Entry[], tool: ArchiverInfo) {
+  const base =
+    entries.length === 1
+      ? entries[0].name.replace(/\.[^.]+$/, "")
+      : basename(tab.path) || "Archive";
+  dialog.prompt({
+    title: `Create archive with ${tool.name}`,
+    label: "Archive name",
+    value: `${base}.zip`,
+    submitLabel: "Create",
+    selectStem: true,
+    onSubmit: (value) => {
+      const name = value.trim();
+      if (!name) return;
+      const extension = (name.split(".").pop() ?? "zip").toLowerCase();
+      const format = ["zip", "7z", "rar"].includes(extension) ? extension : "zip";
+      if (tool.id === "7zip" && format === "rar") {
+        ui.notify("7-Zip cannot create RAR archives");
+        return;
+      }
+      if (tool.id === "winrar" && format === "7z") {
+        ui.notify("WinRAR cannot create 7z archives");
+        return;
+      }
+      const dest = joinPath(tab.path, name.includes(".") ? name : `${name}.zip`);
+      void createArchive(tool.id, entries.map((entry) => entry.path), dest, format).catch(
+        (error) => ui.notify(message(error, "Could not start the archiver")),
+      );
+    },
+  });
+}
+
+function archiveMenuItems(tab: Tab, entries: Entry[]): MenuItem[] {
+  if (!archivers.items.length || !entries.length) return [];
+  const items: MenuItem[] = [];
+  const singleArchive =
+    entries.length === 1 && isArchive(entries[0]) ? entries[0] : null;
+
+  if (singleArchive) {
+    const folderName = singleArchive.name.replace(/\.[^.]+$/, "");
+    for (const tool of archivers.items) {
+      items.push({
+        label: `Extract here with ${tool.name}`,
+        run: () =>
+          void extractArchive(tool.id, singleArchive.path, tab.path).catch((error) =>
+            ui.notify(message(error, "Could not start the archiver")),
+          ),
+      });
+      items.push({
+        label: `Extract to "${folderName}" with ${tool.name}`,
+        run: () =>
+          void extractArchive(
+            tool.id,
+            singleArchive.path,
+            joinPath(tab.path, folderName),
+          ).catch((error) => ui.notify(message(error, "Could not start the archiver"))),
+      });
+    }
+    items.push({ separator: true });
+  }
+
+  for (const tool of archivers.items) {
+    items.push({
+      label: `Add to ZIP with ${tool.name}…`,
+      run: () => promptArchive(tab, entries, tool),
+    });
+  }
+
+  items.push({ separator: true });
+  return items;
+}
+
 export function selectionMenu(tab: Tab): MenuItem[] {
   const entries = selectionOf(tab);
   const single = entries.length === 1 ? entries[0] : null;
@@ -258,12 +354,12 @@ export function selectionMenu(tab: Tab): MenuItem[] {
   if (single) {
     items.push({
       label: "Properties",
-      run: () =>
-        void openProperties(single.path).catch((error) =>
-          ui.notify(message(error, "Could not show properties")),
-        ),
+      run: () => properties.open(single.path),
     });
   }
+  items.push(
+    ...archiveMenuItems(tab, entries),
+  );
   items.push({
     label: "Open terminal here",
     run: () => void openTerminal(tab.path).catch(() => {}),

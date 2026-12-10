@@ -1,20 +1,38 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { listen } from "@tauri-apps/api/event";
+  import { getVersion } from "@tauri-apps/api/app";
+  import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { getCurrentWindow } from "@tauri-apps/api/window";
-  import { transferPaths } from "./lib/actions";
+  import {
+    copyCurrentPath,
+    copySelection,
+    deleteSelection,
+    newFolder,
+    pasteInto,
+    renameEntry,
+    selectionOf,
+    transferPaths,
+  } from "./lib/actions";
+  import { COMMANDS, keysFor, normalizeKey } from "./lib/commands";
   import {
     getKnownFolders,
+    initialPath,
+    integrationStatus,
     listDrives,
     loadState,
+    openTerminal,
     readClipboardText,
     saveState,
     type Drive,
     type TransferDone,
     type TransferProgress,
   } from "./lib/ipc/api";
+  import { archivers } from "./lib/state/archivers.svelte";
   import { dialog } from "./lib/state/dialog.svelte";
   import { drag } from "./lib/state/drag.svelte";
+  import { integration } from "./lib/state/integration.svelte";
+  import { properties } from "./lib/state/properties.svelte";
   import { settings } from "./lib/state/settings.svelte";
   import { transfers } from "./lib/state/transfers.svelte";
   import { ui } from "./lib/state/ui.svelte";
@@ -24,11 +42,14 @@
     type SessionSnapshot,
   } from "./lib/state/workspace.svelte";
   import type { PaneApi } from "./lib/types";
+  import { fetchLatestVersion, isNewer } from "./lib/updates";
   import { samePath } from "./lib/util/format";
   import CommandPalette from "./lib/components/CommandPalette.svelte";
   import ContextMenu from "./lib/components/ContextMenu.svelte";
   import DialogHost from "./lib/components/DialogHost.svelte";
+  import IntegrationDialog from "./lib/components/IntegrationDialog.svelte";
   import Pane from "./lib/components/Pane.svelte";
+  import PropertiesDialog from "./lib/components/PropertiesDialog.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
   import StatusBar from "./lib/components/StatusBar.svelte";
   import TitleBar from "./lib/components/TitleBar.svelte";
@@ -37,7 +58,15 @@
   let drives = $state<Drive[]>([]);
   let ready = $state(false);
   let paletteOpen = $state(false);
+  let appVersion = $state("0.2.0");
+  let pendingExternalPath: string | null = null;
   const paneApis = new Map<string, PaneApi>();
+
+  $effect(() => {
+    const scale = settings.data.uiScale;
+    if (!settings.ready) return;
+    void getCurrentWebview().setZoom(scale).catch(() => {});
+  });
 
   $effect(() => {
     const theme = settings.data.theme;
@@ -84,6 +113,8 @@
       if (disposed) return;
       drives = driveList;
       if (known) settings.initFavorites(known);
+      void archivers.load();
+      appVersion = await getVersion().catch(() => "0.2.0");
       const session = settings.data.restoreSession
         ? await loadState<SessionSnapshot>("session").catch(() => null)
         : null;
@@ -92,6 +123,54 @@
         settings.data.lastPath || known?.home || driveList[0]?.path || "C:\\";
       workspace.initFrom(session, fallback);
       ready = true;
+
+      const initial = await initialPath().catch(() => null);
+      if (disposed) return;
+      if (initial) openExternalPath(initial);
+      else if (pendingExternalPath) openExternalPath(pendingExternalPath);
+
+      if (!settings.data.integrationNoticeShown) {
+        settings.data.integrationNoticeShown = true;
+        settings.saveSoon();
+        void integrationStatus()
+          .then((state) => {
+            if (state.contextMenu || state.folderHandler) {
+              ui.notify(
+                "NexFile is handling folder opens. Change this in Settings → Windows integration.",
+                9000,
+              );
+            }
+          })
+          .catch(() => {});
+      }
+
+      if (
+        settings.data.updateCheck &&
+        Date.now() - settings.data.lastUpdateCheck > 86_400_000
+      ) {
+        void fetchLatestVersion()
+          .then((latest) => {
+            settings.data.lastUpdateCheck = Date.now();
+            if (latest) {
+              settings.data.latestVersion = latest;
+              if (
+                isNewer(latest, appVersion) &&
+                settings.data.updateNotified !== latest
+              ) {
+                ui.notify(
+                  `NexFile ${latest} is available. See Settings → About.`,
+                  9000,
+                );
+                settings.data.updateNotified = latest;
+              }
+            }
+            settings.saveSoon();
+          })
+          .catch(() => {
+            settings.data.lastUpdateCheck = Date.now();
+            settings.saveSoon();
+          });
+      }
     })();
 
     const driveTimer = setInterval(() => {
@@ -117,6 +196,13 @@
 
     void listen<TransferProgress>("transfer:progress", (event) => {
       transfers.progress(event.payload);
+    }).then((off) => {
+      if (disposed) off();
+      else disposers.push(off);
+    });
+
+    void listen<string>("integration:open-path", (event) => {
+      openExternalPath(event.payload);
     }).then((off) => {
       if (disposed) off();
       else disposers.push(off);
@@ -186,6 +272,34 @@
     requestAnimationFrame(() => paneApis.get(workspace.activePaneId)?.focusList());
   }
 
+  function openExternalPath(path: string) {
+    if (!path) return;
+    if (!ready) {
+      pendingExternalPath = path;
+      return;
+    }
+    const pane = workspace.panes[workspace.activePane];
+    if (!pane) {
+      workspace.newTab(0, path);
+      focusActiveList();
+      return;
+    }
+    const tab = pane.tab;
+    if (tab && tab.kind === "files") {
+      tab.navigate(path);
+    } else {
+      const fileTab = pane.tabs.find((candidate) => candidate.kind === "files");
+      if (fileTab) {
+        pane.active = pane.tabs.indexOf(fileTab);
+        fileTab.navigate(path);
+        workspace.touch();
+      } else {
+        pane.addTab(path);
+      }
+    }
+    focusActiveList();
+  }
+
   function textMenu(field: HTMLInputElement | HTMLTextAreaElement): MenuItem[] {
     const start = field.selectionStart ?? 0;
     const end = field.selectionEnd ?? 0;
@@ -226,7 +340,8 @@
   }
 
   function onKeydown(event: KeyboardEvent) {
-    if (dialog.current) return;
+    if (ui.recordingShortcut) return;
+    if (dialog.current || integration.open || properties.path) return;
 
     const target = event.target as HTMLElement | null;
     const typing =
@@ -235,93 +350,18 @@
         target.tagName === "TEXTAREA" ||
         target.isContentEditable);
     const control = event.ctrlKey || event.metaKey;
+    const binding = normalizeKey(event);
 
-    if (control && event.key.toLowerCase() === "k") {
-      event.preventDefault();
-      paletteOpen = !paletteOpen;
-      return;
-    }
-
-    if (control && event.key === ",") {
-      event.preventDefault();
-      workspace.openSettings();
-      return;
-    }
-
-    if (paletteOpen) return;
-
-    if (control && event.key.toLowerCase() === "l") {
-      event.preventDefault();
-      paneApis.get(workspace.activePaneId)?.editPath();
-      return;
-    }
-
-    if (control && event.key.toLowerCase() === "f") {
-      event.preventDefault();
-      paneApis.get(workspace.activePaneId)?.focusFilter();
-      return;
-    }
-
-    if (control && !event.shiftKey && event.key.toLowerCase() === "t") {
-      event.preventDefault();
-      workspace.newTab();
-      focusActiveList();
-      return;
-    }
-
-    if (control && event.key.toLowerCase() === "w" && !typing) {
-      event.preventDefault();
-      workspace.closeActiveTab();
-      return;
-    }
-
-    if (control && event.key === "\\") {
-      event.preventDefault();
-      workspace.addPane(workspace.activeTab?.path);
-      focusActiveList();
-      return;
-    }
-
-    if (event.ctrlKey && event.key === "Tab") {
-      event.preventDefault();
-      workspace.cyclePane(event.shiftKey ? -1 : 1);
-      focusActiveList();
-      return;
-    }
-
-    if (event.key === "Tab" && !typing && !control && workspace.panes.length > 1 && target?.closest(".file-list")) {
-      event.preventDefault();
-      workspace.cyclePane(event.shiftKey ? -1 : 1);
-      focusActiveList();
-      return;
-    }
-
-    if (event.key === "F5" && !typing) {
-      event.preventDefault();
-      workspace.activeTab?.refresh();
-      return;
-    }
-
-    if (event.altKey && event.key === "ArrowLeft" && !typing) {
-      event.preventDefault();
-      workspace.activeTab?.back();
-      return;
-    }
-
-    if (event.altKey && event.key === "ArrowRight" && !typing) {
-      event.preventDefault();
-      workspace.activeTab?.forward();
-      return;
-    }
-
-    if (event.altKey && event.key === "ArrowUp" && !typing) {
-      event.preventDefault();
-      workspace.activeTab?.up();
-      return;
-    }
-
-    if (event.key === "Backspace" && !typing && !control) {
-      event.preventDefault();
+    if (paletteOpen) {
+      const paletteCommand = COMMANDS.find((command) => command.id === "palette");
+      if (
+        paletteCommand &&
+        binding &&
+        keysFor(paletteCommand, settings.data.keybindings).includes(binding)
+      ) {
+        event.preventDefault();
+        paletteOpen = false;
+      }
       return;
     }
 
@@ -330,12 +370,171 @@
         ui.closeMenu();
         return;
       }
-      if (drag.active) drag.reset();
+      if (drag.active) {
+        drag.reset();
+        return;
+      }
+    }
+
+    if (binding) {
+      const inList = !!target?.closest(".file-list");
+      const filesTab = workspace.activeTab;
+      const fileCommands = new Set([
+        "filter",
+        "edit-path",
+        "terminal",
+        "copy-path",
+        "back",
+        "forward",
+        "up",
+      ]);
+
+      for (const command of COMMANDS) {
+        if (!keysFor(command, settings.data.keybindings).includes(binding)) continue;
+        if (command.scope === "files" && !inList) continue;
+        if (typing && !command.allowInInput) continue;
+        if (
+          (command.scope === "files" || fileCommands.has(command.id)) &&
+          filesTab?.kind !== "files"
+        ) {
+          continue;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        executeCommand(command.id);
+        return;
+      }
+
+      if (!typing) {
+        const macro = settings.data.macros.find((entry) => entry.keys.includes(binding));
+        if (macro) {
+          event.preventDefault();
+          event.stopPropagation();
+          runMacro(macro.steps);
+          return;
+        }
+      }
+    }
+
+    if (event.key === "Backspace" && !typing && !control) {
+      event.preventDefault();
+    }
+  }
+
+  function onMouseUp(event: MouseEvent) {
+    if (event.button !== 3 && event.button !== 4) return;
+    if (dialog.current || integration.open || properties.path) return;
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest("[data-pane]")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const binding = event.button === 3 ? "MouseBack" : "MouseForward";
+    const command = COMMANDS.find((entry) =>
+      keysFor(entry, settings.data.keybindings).includes(binding),
+    );
+    if (command) executeCommand(command.id);
+  }
+
+  function runMacro(steps: string[]) {
+    steps.forEach((id, index) => {
+      setTimeout(() => executeCommand(id), index * 120);
+    });
+  }
+
+  function executeCommand(id: string) {
+    const tab = workspace.activeTab;
+    const filesTab = tab?.kind === "files" ? tab : undefined;
+    const pane = workspace.panes[workspace.activePane];
+
+    switch (id) {
+      case "palette":
+        paletteOpen = !paletteOpen;
+        break;
+      case "settings":
+        workspace.openSettings();
+        break;
+      case "refresh":
+        filesTab?.refresh();
+        break;
+      case "toggle-hidden":
+        settings.toggleHidden();
+        break;
+      case "terminal":
+        if (filesTab) void openTerminal(filesTab.path).catch(() => {});
+        break;
+      case "copy-path":
+        if (filesTab) copyCurrentPath(filesTab);
+        break;
+      case "back":
+      case "mouse-back":
+        filesTab?.back();
+        break;
+      case "forward":
+      case "mouse-forward":
+        filesTab?.forward();
+        break;
+      case "up":
+        filesTab?.up();
+        break;
+      case "new-tab":
+        workspace.newTab();
+        focusActiveList();
+        break;
+      case "close-tab":
+        workspace.closeActiveTab();
+        break;
+      case "next-tab":
+        pane?.cycleTab(1);
+        break;
+      case "prev-tab":
+        pane?.cycleTab(-1);
+        break;
+      case "split-pane":
+        workspace.addPane(filesTab?.path);
+        focusActiveList();
+        break;
+      case "switch-pane":
+        workspace.cyclePane(1);
+        focusActiveList();
+        break;
+      case "copy":
+        if (filesTab) copySelection(filesTab, false);
+        break;
+      case "cut":
+        if (filesTab) copySelection(filesTab, true);
+        break;
+      case "paste":
+        if (filesTab) void pasteInto(filesTab);
+        break;
+      case "delete":
+        if (filesTab) deleteSelection(filesTab, false);
+        break;
+      case "delete-permanent":
+        if (filesTab) deleteSelection(filesTab, false, true);
+        break;
+      case "rename":
+        if (filesTab) {
+          const entries = selectionOf(filesTab);
+          if (entries.length === 1) renameEntry(filesTab, entries[0]);
+        }
+        break;
+      case "new-folder":
+        if (filesTab) newFolder(filesTab);
+        break;
+      case "select-all":
+        if (filesTab) void filesTab.selectAll();
+        break;
+      case "filter":
+        paneApis.get(workspace.activePaneId)?.focusFilter();
+        break;
+      case "edit-path":
+        paneApis.get(workspace.activePaneId)?.editPath();
+        break;
     }
   }
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window onkeydown={onKeydown} onmouseupcapture={onMouseUp} />
 
 <div class="app">
   <TitleBar />
@@ -380,6 +579,10 @@
 <ContextMenu />
 <TransferPanel />
 <DialogHost />
+<PropertiesDialog />
+{#if integration.open}
+  <IntegrationDialog />
+{/if}
 
 {#if drag.active}
   <div class="drag-ghost" style={`left:${drag.x + 14}px; top:${drag.y + 16}px`}>

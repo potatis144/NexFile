@@ -264,6 +264,22 @@ fn shell_verb(verb: windows::core::PCWSTR, path: &str) -> Result<(), String> {
 #[cfg(windows)]
 #[tauri::command]
 pub fn open_properties(path: String) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::{SHObjectProperties, SHOP_FILEPATH};
+
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let shown = unsafe {
+        SHObjectProperties(
+            None,
+            SHOP_FILEPATH,
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+        )
+    };
+    if shown.as_bool() {
+        return Ok(());
+    }
+
     shell_verb(windows::core::w!("properties"), &path)
 }
 
@@ -277,7 +293,25 @@ pub fn open_properties(path: String) -> Result<(), String> {
 #[cfg(windows)]
 #[tauri::command]
 pub fn open_with(path: String) -> Result<(), String> {
-    shell_verb(windows::core::w!("openas"), &path)
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::{SHOpenWithDialog, OAIF_ALLOW_REGISTRATION, OPENASINFO};
+
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let info = OPENASINFO {
+        pcszFile: PCWSTR(wide.as_ptr()),
+        pcszClass: PCWSTR::null(),
+        oaifInFlags: OAIF_ALLOW_REGISTRATION,
+    };
+
+    if unsafe { SHOpenWithDialog(None, &info) }.is_ok() {
+        return Ok(());
+    }
+
+    std::process::Command::new("rundll32.exe")
+        .args(["shell32.dll,OpenAs_RunDLL", &path])
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(not(windows))]
@@ -285,6 +319,250 @@ pub fn open_with(path: String) -> Result<(), String> {
 pub fn open_with(path: String) -> Result<(), String> {
     let _ = path;
     Err("Open with is only implemented on Windows".into())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileProperties {
+    pub name: String,
+    pub path: String,
+    pub kind: String,
+    pub size: u64,
+    pub created: i64,
+    pub modified: i64,
+    pub accessed: i64,
+    pub attributes: Vec<String>,
+    pub is_dir: bool,
+    pub hidden: bool,
+    pub system: bool,
+    pub read_only: bool,
+    pub sha256: Option<String>,
+    pub target: Option<String>,
+}
+
+fn time_ms(time: std::io::Result<std::time::SystemTime>) -> i64 {
+    time.ok()
+        .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|value| value.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(windows)]
+fn attribute_names(path: &std::path::Path) -> (Vec<String>, bool, bool, bool) {
+    use std::os::windows::fs::MetadataExt;
+
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return (Vec::new(), false, false, false);
+    };
+    let flags = metadata.file_attributes();
+    let mut names = Vec::new();
+    let known = [
+        (0x1, "Read-only"),
+        (0x2, "Hidden"),
+        (0x4, "System"),
+        (0x10, "Directory"),
+        (0x20, "Archive"),
+        (0x100, "Temporary"),
+        (0x400, "Reparse point"),
+        (0x800, "Compressed"),
+        (0x1000, "Offline"),
+        (0x4000, "Encrypted"),
+    ];
+    for (bit, label) in known {
+        if flags & bit != 0 {
+            names.push(label.to_string());
+        }
+    }
+    (
+        names,
+        flags & 0x2 != 0,
+        flags & 0x4 != 0,
+        flags & 0x1 != 0,
+    )
+}
+
+#[cfg(not(windows))]
+fn attribute_names(_path: &std::path::Path) -> (Vec<String>, bool, bool, bool) {
+    (Vec::new(), false, false, false)
+}
+
+#[tauri::command(async)]
+pub fn file_properties(path: String) -> Result<FileProperties, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let target = std::path::Path::new(&path);
+    let metadata = std::fs::metadata(target).map_err(|error| error.to_string())?;
+    let is_dir = metadata.is_dir();
+    let name = target
+        .file_name()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.clone());
+    let ext = target
+        .extension()
+        .map(|value| value.to_string_lossy().to_uppercase())
+        .unwrap_or_default();
+    let kind = if is_dir {
+        "Folder".to_string()
+    } else if ext.is_empty() {
+        "File".to_string()
+    } else {
+        ext
+    };
+    let (attributes, hidden, system, read_only) = attribute_names(target);
+
+    let sha256 = if is_dir {
+        None
+    } else {
+        let mut hasher = Sha256::new();
+        let mut file = std::fs::File::open(target).map_err(|error| error.to_string())?;
+        let mut buffer = vec![0u8; 1024 * 1024];
+        loop {
+            let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        let digest = hasher.finalize();
+        Some(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+    };
+
+    let link_target = std::fs::read_link(target)
+        .ok()
+        .map(|value| value.to_string_lossy().to_string());
+
+    Ok(FileProperties {
+        name,
+        path,
+        kind,
+        size: if is_dir { 0 } else { metadata.len() },
+        created: time_ms(metadata.created()),
+        modified: time_ms(metadata.modified()),
+        accessed: time_ms(metadata.accessed()),
+        attributes,
+        is_dir,
+        hidden,
+        system,
+        read_only,
+        sha256,
+        target: link_target,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemInfo {
+    pub os: String,
+    pub build: String,
+    pub arch: String,
+    pub cpu: String,
+    pub cores: u32,
+    pub memory: u64,
+    pub webview2: Option<String>,
+    pub app_version: String,
+}
+
+#[cfg(windows)]
+fn webview2_version() -> Option<String> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    use winreg::RegKey;
+
+    for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        for base in [
+            "SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients",
+            "SOFTWARE\\Microsoft\\EdgeUpdate\\Clients",
+        ] {
+            if let Ok(clients) = RegKey::predef(hive).open_subkey(base) {
+                for name in clients.enum_keys().flatten() {
+                    if let Ok(client) = clients.open_subkey(&name) {
+                        let label: String = client.get_value("name").unwrap_or_default();
+                        if label.to_lowercase().contains("webview2") {
+                            if let Ok(version) = client.get_value::<String, _>("pv") {
+                                return Some(version);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command(async)]
+pub fn system_info() -> SystemInfo {
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+    use winreg::RegKey;
+
+    let mut os = "Windows".to_string();
+    let mut build = String::new();
+    if let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
+    {
+        let product: String = key.get_value("ProductName").unwrap_or_default();
+        let display: String = key.get_value("DisplayVersion").unwrap_or_default();
+        let current_build: String = key.get_value("CurrentBuild").unwrap_or_default();
+        let ubr: u32 = key.get_value("UBR").unwrap_or(0);
+        let build_number: u32 = current_build.parse().unwrap_or(0);
+        let product = if product.contains("Windows 10") && build_number >= 22000 {
+            product.replace("Windows 10", "Windows 11")
+        } else {
+            product
+        };
+        os = if display.is_empty() {
+            product
+        } else {
+            format!("{product} {display}")
+        };
+        build = if current_build.is_empty() {
+            String::new()
+        } else {
+            format!("{current_build}.{ubr}")
+        };
+    }
+
+    let cpu = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0")
+        .ok()
+        .and_then(|key| key.get_value::<String, _>("ProcessorNameString").ok())
+        .unwrap_or_else(|| "Unknown".to_string());
+
+    #[cfg(windows)]
+    let memory = {
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        if unsafe { GlobalMemoryStatusEx(&mut status) }.is_ok() {
+            status.ullTotalPhys
+        } else {
+            0
+        }
+    };
+    #[cfg(not(windows))]
+    let memory = 0;
+
+    SystemInfo {
+        os,
+        build,
+        arch: std::env::consts::ARCH.to_string(),
+        cpu,
+        cores: std::thread::available_parallelism()
+            .map(|value| value.get() as u32)
+            .unwrap_or(0),
+        memory,
+        webview2: {
+            #[cfg(windows)]
+            {
+                webview2_version()
+            }
+            #[cfg(not(windows))]
+            {
+                None
+            }
+        },
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+    }
 }
 
 #[derive(Serialize, Clone)]

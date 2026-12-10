@@ -140,6 +140,82 @@ export const readClipboardText = () => invoke<string>("read_clipboard_text");
 
 export const configDir = () => invoke<string>("config_dir");
 
+export interface IntegrationStatus {
+  exePath: string;
+  contextMenu: boolean;
+  folderHandler: boolean;
+  startup: boolean;
+  backupPresent: boolean;
+}
+
+export interface IntegrationOptions {
+  contextMenu: boolean;
+  folderHandler: boolean;
+  startup: boolean;
+}
+
+export interface FileProperties {
+  name: string;
+  path: string;
+  kind: string;
+  size: number;
+  created: number;
+  modified: number;
+  accessed: number;
+  attributes: string[];
+  isDir: boolean;
+  hidden: boolean;
+  system: boolean;
+  readOnly: boolean;
+  sha256: string | null;
+  target: string | null;
+}
+
+export interface SystemInfo {
+  os: string;
+  build: string;
+  arch: string;
+  cpu: string;
+  cores: number;
+  memory: number;
+  webview2: string | null;
+  appVersion: string;
+}
+
+export interface ArchiverInfo {
+  id: string;
+  name: string;
+  path: string;
+}
+
+export const integrationStatus = () => invoke<IntegrationStatus>("integration_status");
+
+export const applyIntegration = (options: IntegrationOptions) =>
+  invoke<IntegrationStatus>("apply_integration", { options });
+
+export const restoreIntegration = () => invoke<IntegrationStatus>("restore_integration");
+
+export const integrationTest = () => invoke<string>("integration_test");
+
+export const initialPath = () => invoke<string | null>("initial_path");
+
+export const fileProperties = (path: string) =>
+  invoke<FileProperties>("file_properties", { path });
+
+export const systemInfo = () => invoke<SystemInfo>("system_info");
+
+export const listArchivers = () => invoke<ArchiverInfo[]>("list_archivers");
+
+export const extractArchive = (archiver: string, archive: string, dest: string) =>
+  invoke<void>("extract_archive", { archiver, archive, dest });
+
+export const createArchive = (
+  archiver: string,
+  paths: string[],
+  dest: string,
+  format: string,
+) => invoke<void>("create_archive", { archiver, paths, dest, format });
+
 export const loadState = <T>(name: string) => invoke<T | null>("load_state", { name });
 
 export const saveState = (name: string, value: unknown) =>

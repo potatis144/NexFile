@@ -2,12 +2,7 @@
   import { onMount } from "svelte";
   import {
     backgroundMenu,
-    copySelection,
-    deleteSelection,
-    newFolder,
     openEntry,
-    pasteInto,
-    renameEntry,
     selectionMenu,
     selectionOf,
     transferPaths,
@@ -257,49 +252,6 @@
   function onKeydown(event: KeyboardEvent) {
     const key = event.key;
     const control = event.ctrlKey || event.metaKey;
-
-    if (control && key.toLowerCase() === "a") {
-      event.preventDefault();
-      void tab.selectAll();
-      return;
-    }
-
-    if (control && event.shiftKey && key.toLowerCase() === "n") {
-      event.preventDefault();
-      newFolder(tab);
-      return;
-    }
-
-    if (control && key.toLowerCase() === "c") {
-      event.preventDefault();
-      copySelection(tab, false);
-      return;
-    }
-
-    if (control && key.toLowerCase() === "x") {
-      event.preventDefault();
-      copySelection(tab, true);
-      return;
-    }
-
-    if (control && key.toLowerCase() === "v") {
-      event.preventDefault();
-      void pasteInto(tab);
-      return;
-    }
-
-    if (key === "F2" && !control) {
-      event.preventDefault();
-      const entry = tab.listing.entryAt(tab.cursor);
-      if (entry && tab.selection.size <= 1) renameEntry(tab, entry);
-      return;
-    }
-
-    if (key === "Delete") {
-      event.preventDefault();
-      deleteSelection(tab, event.shiftKey);
-      return;
-    }
 
     switch (key) {
       case "ArrowDown":

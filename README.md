@@ -4,9 +4,10 @@ A modern, local-first Windows file navigator built with Tauri 2, Rust and Svelte
 Two panes side by side, tabs, Miller columns (next), and the visual calm of the Windows 11
 shell rather than the chrome of a 2003 file manager.
 
-Status: **M2.5 — Settings**. Browsing, navigation, sorting, selection, filtering, session restore,
-live refresh, file operations, transfers, clipboard interop, drag and drop, context menus and a
-full settings tab work. Miller columns, preview, and the native shell-menu fallback are next.
+Status: **M3 — Windows integration**. Browsing, navigation, sorting, selection, filtering,
+session restore, live refresh, file operations, transfers, clipboard interop, drag and drop,
+context menus, a full settings tab, and Explorer integration work. Miller columns and preview
+are next.
 
 ## Screenshots
 
@@ -55,12 +56,12 @@ npm run tauri build
 - Keyboard navigation and multi-select
 - Per-folder filter (`Ctrl+F`) applied server-side over the full listing
 - Live folder refresh through a filesystem watcher
-- Session and settings restore (JSON in `%LOCALAPPDATA%\NexFile`)
+- Session and settings restore (JSON in `%LOCALAPPDATA%\NexFileData`)
 - `Ctrl+K` command palette over actions, drives, favorites and typed paths
-- Settings tab (`Ctrl+,`): theme mode, tone presets, accent, density, bundled fonts,
-  icon style, transparency, animations, click behavior, delete and conflict defaults,
-  drag default, session/watcher toggles, start layout, sidebar width, shortcut reference,
-  config folder, copy settings JSON, reset
+- Settings tab (`Ctrl+,`): theme mode, tone presets, accent, density, **UI scale**,
+  bundled fonts, icon style, transparency, animations, click behavior, delete/conflict
+  defaults, drag default, session/watcher toggles, start layout, sidebar
+  width, rebindable shortcuts, macros, integration, config folder, reset
 - Light/dark themes following Windows, Windows accent or a custom accent
 - New folder, rename, delete to Recycle Bin, permanent delete with confirmation
 - Copy/cut/paste with real `CF_HDROP` clipboard interop in both directions
@@ -68,8 +69,16 @@ npm run tauri build
 - Conflict handling: replace, skip, or keep both, applied to the whole batch
 - Context menu on items and empty space
 - Drag and drop between panes and from Explorer into either pane or a folder
-- Properties dialog and Open with from the context menu
+- Fixed **Open with** (`SHOpenWithDialog`) and **Properties** (`SHObjectProperties`)
+- NexFile properties panel with SHA-256, attributes, timestamps and link target
+- Rebindable shortcuts, command macros, and browser-style mouse back/forward buttons
+- About tab: version, GitHub, credits, system specs, copy diagnostics, and an optional
+  GitHub update check with no automatic download
+- Archiver actions: detect WinRAR and 7-Zip for extract-here, extract-to-folder, and
+  add-to-ZIP
 - Browser context menu suppressed; text fields get a small Cut/Copy/Paste menu
+- Explorer integration: context menu entries, toggleable folder handler, startup entry,
+  single-instance CLI, install-time setup, and uninstall cleanup
 
 ## Keyboard
 
@@ -80,23 +89,54 @@ npm run tauri build
 | `Ctrl+L` | Edit the path |
 | `Ctrl+F` | Filter the current folder |
 | `Ctrl+T` / `Ctrl+W` | New / close tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl+\` | Split pane |
-| `Ctrl+Tab` / `Tab` (in a list) | Switch pane |
+| `Tab` (in a list) | Switch pane |
 | `Alt+Left` / `Alt+Right` / `Alt+Up` | Back / forward / parent |
+| Mouse back / forward | Back / forward |
 | `Enter` / double-click | Open |
 | `Backspace` | Parent folder |
 | `F2` | Rename |
 | `Delete` / `Shift+Delete` | Recycle / delete permanently |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / cut / paste |
 | `Ctrl+Shift+N` | New folder |
+| `Ctrl+Shift+H` | Toggle hidden items |
+| `Ctrl+Alt+T` | Open terminal here |
+| `Alt+C` | Copy current path |
 | `Ctrl+A` | Select all (loads the full listing) |
 | `F5` | Refresh |
+
+All of these can be rebound in Settings → Keyboard, which also supports command macros.
+
+## Windows integration
+
+Settings → Advanced → **Explorer integration** opens a per-user setup dialog:
+
+- **Open in NexFile from Explorer** adds entries for folders, folder backgrounds and drives.
+- **Use NexFile when opening folders** is experimental. It registers the default verb and the
+  `open` command for `Folder`, `Directory` and `Drive`, so double-clicking a folder on the
+  desktop or in Explorer opens it in NexFile. Special shell locations are handed back to
+  Explorer.
+- **Start NexFile with Windows** adds a startup entry.
+- **Restore defaults** removes every registry value NexFile added, using a backup written to
+  `%LOCALAPPDATA%\NexFileData\integration-backup.json`.
+
+The installer enables the context menu and folder handling for the **current user**
+automatically. NexFile shows a one-time notice after that; the dialog above can change or
+disable it. Uninstalling runs the same restore path before files are removed, so Explorer
+returns to its normal behavior. Settings and favorites are kept.
+
+Everything is `HKCU` (no admin, no elevation) and reversible. `Win+E`, the taskbar icon and
+Open/Save dialogs always remain Explorer. Windows 11's modern context menu needs a packaged
+COM shell extension and is not included yet.
 
 ## Layout
 
 ```
 src/App.svelte                  app shell, shortcuts, session + settings wiring
 src/lib/actions.ts              selection-aware file actions and menu definitions
+src/lib/commands.ts             rebindable command registry
+src/lib/updates.ts              GitHub release version check
 src/lib/components/             TitleBar, Sidebar, Pane, TabStrip, PathBar, FileList,
                                 StatusBar, CommandPalette, ContextMenu, TransferPanel,
                                 DialogHost, SettingsView, Segmented, FileGlyph
@@ -105,6 +145,7 @@ src/lib/state/                  settings, workspace/tabs/listings, icon cache, c
 src/lib/ipc/api.ts              typed Tauri command wrappers
 src/lib/util/                   path math, formatting, fuzzy matching, clipboard
 src-tauri/src/listing.rs        directory reads, natural sort, paged listing cache
+src-tauri/src/archivers.rs      WinRAR/7-Zip detection and actions
 src-tauri/src/ops.rs            folder/rename/delete, transfer engine, clipboard files
 src-tauri/src/icons.rs          shell icon extraction (HICON -> PNG data URI)
 src-tauri/src/system.rs         drives, known folders, open/reveal/terminal/appearance
@@ -118,10 +159,16 @@ and stream progress events to the panel.
 
 ## Notes
 
-- No network calls, accounts, telemetry or sync.
+- No accounts, telemetry, remote logging or sync. The only network request is the optional
+  GitHub update check in About; it sends no data beyond a normal HTTPS request and can be
+  disabled.
 - Nothing here runs elevated; access-denied folders surface as an error with a retry.
-- Settings and session live in `%LOCALAPPDATA%\NexFile`; settings use schema version 2.
+- Settings and session live in `%LOCALAPPDATA%\NexFileData` (schema version 2), separate from
+  the install directory, so they survive uninstall. Older builds stored them under
+  `%LOCALAPPDATA%\NexFile`; they are migrated on first launch.
 - Cut uses NexFile's own move intent; Explorer sees the clipboard as a normal file copy.
+- Third-party notices, including the bundled fonts' SIL OFL texts, live in
+  `THIRD_PARTY_LICENSES.md` and are bundled with the installer.
 - Fonts: Segoe UI Variable ships with Windows; Inter, Geist, IBM Plex Sans and
   JetBrains Mono are bundled through Fontsource.
 - Miller columns, dragging out to Explorer, the native "More options" shell menu (WinRAR,

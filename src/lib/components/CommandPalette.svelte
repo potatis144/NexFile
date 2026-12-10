@@ -1,5 +1,6 @@
 <script lang="ts">
   import { openTerminal, revealPath, type Drive } from "../ipc/api";
+  import { integration } from "../state/integration.svelte";
   import { settings } from "../state/settings.svelte";
   import { workspace } from "../state/workspace.svelte";
   import { copyText } from "../util/clipboard";
@@ -40,6 +41,7 @@
     action("new-tab", "New tab", "Ctrl+T", () => workspace.newTab());
     action("split", "Split pane", "Ctrl+\\", () => workspace.addPane(path));
     action("settings", "Open settings", "Ctrl+,", () => workspace.openSettings());
+    action("integration", "Windows integration…", "Explorer", () => integration.openDialog());
     action("refresh", "Refresh folder", "F5", () => tab?.refresh());
     action("theme", "Toggle light and dark", settings.data.theme, () => settings.toggleTheme());
     action("hidden", "Toggle hidden items", settings.data.showHidden ? "on" : "off", () =>

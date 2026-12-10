@@ -16,14 +16,15 @@ export interface MenuState {
 class UiStore {
   toast = $state<string | null>(null);
   menu = $state<MenuState | null>(null);
+  recordingShortcut = $state(false);
   private timer: ReturnType<typeof setTimeout> | undefined;
 
-  notify(message: string) {
+  notify(message: string, duration = 3400) {
     this.toast = message;
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.toast = null;
-    }, 3400);
+    }, duration);
   }
 
   openMenu(x: number, y: number, items: MenuItem[]) {

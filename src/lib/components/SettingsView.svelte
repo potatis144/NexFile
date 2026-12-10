@@ -1,6 +1,10 @@
 <script lang="ts">
-  import { configDir, openPath } from "../ipc/api";
+  import { onDestroy, onMount } from "svelte";
+  import { getVersion } from "@tauri-apps/api/app";
+  import { COMMANDS, commandLabel, formatBinding, keysFor, normalizeKey } from "../commands";
+  import { configDir, openPath, systemInfo, type SystemInfo } from "../ipc/api";
   import { dialog } from "../state/dialog.svelte";
+  import { integration } from "../state/integration.svelte";
   import { settings, MONO_FONT_OPTIONS, UI_FONT_OPTIONS } from "../state/settings.svelte";
   import type {
     ConflictDefault,
@@ -15,7 +19,9 @@
   } from "../state/settings.svelte";
   import { ui } from "../state/ui.svelte";
   import { workspace } from "../state/workspace.svelte";
+  import { REPO_URL, RELEASES_URL, fetchLatestVersion, isNewer } from "../updates";
   import { copyText } from "../util/clipboard";
+  import { formatBytes } from "../util/format";
   import Segmented from "./Segmented.svelte";
 
   type SectionId = "appearance" | "behavior" | "keys" | "advanced" | "about";
@@ -38,27 +44,41 @@
 
   const ACCENTS = ["#4cc2ff", "#7ee787", "#ffb86c", "#ff7eb6", "#b39dff", "#ff6b6b"];
 
-  const SHORTCUTS: Array<{ keys: string; action: string }> = [
-    { keys: "Ctrl+K", action: "Command palette" },
-    { keys: "Ctrl+,", action: "Settings" },
-    { keys: "Ctrl+L", action: "Edit the path" },
-    { keys: "Ctrl+F", action: "Filter the current folder" },
-    { keys: "Ctrl+T / Ctrl+W", action: "New / close tab" },
-    { keys: "Ctrl+\\", action: "Split pane" },
-    { keys: "Ctrl+Tab / Tab", action: "Switch pane" },
-    { keys: "Alt+← / → / ↑", action: "Back / forward / parent" },
-    { keys: "Enter", action: "Open" },
-    { keys: "F2", action: "Rename" },
-    { keys: "Del / Shift+Del", action: "Delete / delete permanently" },
-    { keys: "Ctrl+C / X / V", action: "Copy / cut / paste" },
-    { keys: "Ctrl+Shift+N", action: "New folder" },
-    { keys: "F5", action: "Refresh" },
-  ];
-
   let section = $state<SectionId>("appearance");
   let query = $state("");
 
+  let currentVersion = $state("0.2.0");
+  let system = $state<SystemInfo | null>(null);
+  let checking = $state(false);
+  let updateNote = $state("");
+  let recordingId = $state<string | null>(null);
+  let recordConflict = $state("");
+  let macroStep = $state<Record<string, string>>({});
+
   const q = $derived(query.trim().toLowerCase());
+  const groups = $derived(
+    [...new Set(COMMANDS.map((command) => command.group))].map((name) => ({
+      name,
+      commands: COMMANDS.filter((command) => command.group === name),
+    })),
+  );
+  const updateAvailable = $derived(
+    !!settings.data.latestVersion && isNewer(settings.data.latestVersion, currentVersion),
+  );
+
+  onMount(async () => {
+    currentVersion = await getVersion().catch(() => "0.2.0");
+    system = await systemInfo().catch(() => null);
+    if (settings.data.latestVersion) {
+      updateNote = isNewer(settings.data.latestVersion, currentVersion)
+        ? `Update available: ${settings.data.latestVersion}`
+        : "You are up to date.";
+    }
+  });
+
+  onDestroy(() => {
+    if (ui.recordingShortcut) stopRecording();
+  });
 
   $effect(() => {
     if (!q) return;
@@ -66,6 +86,163 @@
     const first = SECTIONS.find((entry) => KEYWORDS[entry.id].includes(q));
     if (first) section = first.id;
   });
+
+  function openUrl(url: string) {
+    void openPath(url).catch(() => ui.notify("Could not open the link"));
+  }
+
+  async function checkUpdates(manual = false) {
+    checking = true;
+    updateNote = "";
+    try {
+      const latest = await fetchLatestVersion();
+      if (!latest) throw new Error("No release found");
+      settings.data.latestVersion = latest;
+      settings.data.lastUpdateCheck = Date.now();
+      if (isNewer(latest, currentVersion)) settings.data.updateNotified = latest;
+      settings.saveSoon();
+      updateNote = isNewer(latest, currentVersion)
+        ? `Update available: ${latest}`
+        : "You are up to date.";
+    } catch {
+      if (manual) updateNote = "Could not reach GitHub.";
+    } finally {
+      checking = false;
+    }
+  }
+
+  function copyDiagnostics() {
+    const lines = [
+      `NexFile ${currentVersion}`,
+      system ? `${system.os} (${system.build})` : "",
+      system ? `CPU: ${system.cpu} (${system.cores} cores)` : "",
+      system ? `RAM: ${formatBytes(system.memory)}` : "",
+      system?.webview2 ? `WebView2 ${system.webview2}` : "",
+      system ? `Architecture: ${system.arch}` : "",
+    ].filter(Boolean);
+    void copyText(lines.join("\n")).then((ok) => {
+      ui.notify(ok ? "System info copied" : "Could not copy system info");
+    });
+  }
+
+  function conflictFor(binding: string, ignoreId: string): string | null {
+    for (const command of COMMANDS) {
+      if (command.id === ignoreId) continue;
+      if (keysFor(command, settings.data.keybindings).includes(binding)) {
+        return command.label;
+      }
+    }
+    for (const macro of settings.data.macros) {
+      if (`macro:${macro.id}` !== ignoreId && macro.keys.includes(binding)) {
+        return macro.name;
+      }
+    }
+    return null;
+  }
+
+  function startRecording(id: string) {
+    recordingId = id;
+    recordConflict = "";
+    ui.recordingShortcut = true;
+  }
+
+  function stopRecording() {
+    recordingId = null;
+    recordConflict = "";
+    ui.recordingShortcut = false;
+  }
+
+  function setBinding(id: string, keys: string[]) {
+    if (id.startsWith("macro:")) {
+      const macro = settings.data.macros.find((entry) => entry.id === id.slice(6));
+      if (macro) {
+        macro.keys = keys;
+        settings.saveSoon();
+      }
+      return;
+    }
+    const command = COMMANDS.find((entry) => entry.id === id);
+    if (!command) return;
+    if (JSON.stringify(keys) === JSON.stringify(command.defaults)) {
+      delete settings.data.keybindings[id];
+    } else {
+      settings.data.keybindings[id] = keys;
+    }
+    settings.saveSoon();
+  }
+
+  function onRecordKey(event: KeyboardEvent) {
+    if (!recordingId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape") {
+      stopRecording();
+      return;
+    }
+    if (event.key === "Backspace" && !event.ctrlKey && !event.altKey) {
+      setBinding(recordingId, []);
+      stopRecording();
+      return;
+    }
+    const binding = normalizeKey(event);
+    if (!binding) return;
+    const conflict = conflictFor(binding, recordingId);
+    if (conflict) {
+      recordConflict = `Already used by ${conflict}`;
+      return;
+    }
+    setBinding(recordingId, [binding]);
+    stopRecording();
+  }
+
+  function resetBinding(id: string) {
+    setBinding(id, []);
+  }
+
+  function resetAllBindings() {
+    settings.data.keybindings = {};
+    for (const macro of settings.data.macros) macro.keys = [];
+    settings.saveSoon();
+    ui.notify("Shortcuts reset");
+  }
+
+  function addMacro() {
+    dialog.prompt({
+      title: "New macro",
+      label: "Macro name",
+      value: "Macro",
+      submitLabel: "Create",
+      onSubmit: (name) => {
+        settings.data.macros.push({
+          id: crypto.randomUUID(),
+          name,
+          steps: [],
+          keys: [],
+        });
+        settings.saveSoon();
+      },
+    });
+  }
+
+  function removeMacro(id: string) {
+    settings.data.macros = settings.data.macros.filter((macro) => macro.id !== id);
+    settings.saveSoon();
+  }
+
+  function addStep(id: string) {
+    const macro = settings.data.macros.find((entry) => entry.id === id);
+    const step = macroStep[id];
+    if (!macro || !step) return;
+    macro.steps.push(step);
+    settings.saveSoon();
+  }
+
+  function removeStep(id: string, index: number) {
+    const macro = settings.data.macros.find((entry) => entry.id === id);
+    if (!macro) return;
+    macro.steps.splice(index, 1);
+    settings.saveSoon();
+  }
 
   function openConfigFolder() {
     void configDir()
@@ -94,6 +271,8 @@
   }
 </script>
 
+<svelte:window onkeydowncapture={onRecordKey} />
+
 <div class="settings">
   <aside class="rail">
     <span class="rail-title">Settings</span>
@@ -112,7 +291,7 @@
   <div class="content">
     <header class="top">
       <input class="field search" bind:value={query} placeholder="Search settings" spellcheck="false" aria-label="Search settings" />
-      <span class="version">NexFile 0.1.0</span>
+      <span class="version">NexFile {currentVersion}</span>
     </header>
 
     <div class="scroll">
@@ -221,6 +400,33 @@
                 ]}
                 onchange={(value) => settings.set("rowHeight", Number(value))}
               />
+            </div>
+          </div>
+
+          <div class="row">
+            <div class="meta">
+              <span class="label">UI scale</span>
+              <span class="hint">Zooms the whole interface. 100% is the default.</span>
+            </div>
+            <div class="control scale-control">
+              <input
+                class="range"
+                type="range"
+                min="80"
+                max="150"
+                step="5"
+                aria-label="UI scale"
+                value={Math.round(settings.data.uiScale * 100)}
+                oninput={(event) =>
+                  settings.set("uiScale", Number(event.currentTarget.value) / 100)}
+              />
+              <button
+                class="scale-value"
+                title="Reset to 100%"
+                onclick={() => settings.set("uiScale", 1)}
+              >
+                {Math.round(settings.data.uiScale * 100)}%
+              </button>
             </div>
           </div>
         </section>
@@ -504,17 +710,104 @@
       {:else if section === "keys"}
         <section class="group">
           <h2>Shortcuts</h2>
+          {#if recordConflict}<p class="error">{recordConflict}</p>{/if}
           <div class="keys">
-            {#each SHORTCUTS as shortcut (shortcut.keys)}
-              <div class="key-row">
-                <span class="key-action">{shortcut.action}</span>
-                <kbd>{shortcut.keys}</kbd>
-              </div>
+            {#each groups as group (group.name)}
+              <div class="key-group-title">{group.name}</div>
+              {#each group.commands as command (command.id)}
+                <div class="key-row">
+                  <span class="key-action">{command.label}</span>
+                  <span class="binding">
+                    {keysFor(command, settings.data.keybindings).map(formatBinding).join(" / ") ||
+                      "Unassigned"}
+                  </span>
+                  <button class="btn tiny" onclick={() => startRecording(command.id)}>
+                    {recordingId === command.id ? "Press a key…" : "Record"}
+                  </button>
+                  <button class="btn tiny" onclick={() => resetBinding(command.id)}>Reset</button>
+                </div>
+              {/each}
             {/each}
           </div>
-          <p class="note">Rebinding arrives with the shortcut editor.</p>
+          <div class="row">
+            <div class="meta">
+              <span class="label">Reset all shortcuts</span>
+              <span class="hint">Restore every binding to its default.</span>
+            </div>
+            <div class="control">
+              <button class="btn" onclick={resetAllBindings}>Reset all</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="group">
+          <h2>Macros</h2>
+          {#each settings.data.macros as macro (macro.id)}
+            <div class="macro">
+              <div class="macro-head">
+                <span class="label">{macro.name}</span>
+                <span class="binding">
+                  {macro.keys.map(formatBinding).join(" / ") || "Unassigned"}
+                </span>
+                <button class="btn tiny" onclick={() => startRecording(`macro:${macro.id}`)}>
+                  {recordingId === `macro:${macro.id}` ? "Press a key…" : "Record"}
+                </button>
+                <button class="btn tiny" onclick={() => removeMacro(macro.id)}>Delete</button>
+              </div>
+              <div class="macro-steps">
+                {#each macro.steps as step, index (index)}
+                  <span class="step">
+                    {commandLabel(step)}
+                    <button aria-label="Remove step" onclick={() => removeStep(macro.id, index)}>
+                      ×
+                    </button>
+                  </span>
+                {/each}
+                {#if !macro.steps.length}<span class="hint">No steps yet.</span>{/if}
+              </div>
+              <div class="macro-add">
+                <select
+                  class="select"
+                  value={macroStep[macro.id] ?? ""}
+                  onchange={(event) => (macroStep[macro.id] = event.currentTarget.value)}
+                >
+                  <option value="">Add step…</option>
+                  {#each COMMANDS as command (command.id)}
+                    <option value={command.id}>{command.label}</option>
+                  {/each}
+                </select>
+                <button class="btn tiny" onclick={() => addStep(macro.id)}>Add</button>
+              </div>
+            </div>
+          {/each}
+          <div class="row">
+            <div class="meta">
+              <span class="label">New macro</span>
+              <span class="hint">
+                Runs a sequence of NexFile commands. Dialog commands open their dialog.
+              </span>
+            </div>
+            <div class="control">
+              <button class="btn" onclick={addMacro}>Add macro</button>
+            </div>
+          </div>
         </section>
       {:else if section === "advanced"}
+        <section class="group">
+          <h2>Windows</h2>
+          <div class="row">
+            <div class="meta">
+              <span class="label">Explorer integration</span>
+              <span class="hint">
+                Context menu entries, opening folders with NexFile, and starting with Windows.
+              </span>
+            </div>
+            <div class="control">
+              <button class="btn" onclick={() => integration.openDialog()}>Set up…</button>
+            </div>
+          </div>
+        </section>
+
         <section class="group">
           <h2>Data</h2>
           <div class="row">
@@ -546,16 +839,95 @@
           </div>
         </section>
       {:else}
-        <section class="group about">
+        <section class="group">
           <h2>NexFile</h2>
-          <p class="about-line">Version 0.1.0 · Windows 10/11 · Tauri 2 + Rust + Svelte 5</p>
+          <div class="row">
+            <div class="meta">
+              <span class="label">Version {currentVersion}</span>
+              <span class="hint">Tauri 2 · Rust · Svelte 5 · MIT</span>
+            </div>
+            <div class="control">
+              <button class="btn" onclick={() => openUrl(REPO_URL)}>GitHub</button>
+            </div>
+          </div>
+
+          <div class="row">
+            <div class="meta">
+              <span class="label">Updates</span>
+              <span class="hint">
+                {settings.data.latestVersion
+                  ? updateAvailable
+                    ? `Update available: ${settings.data.latestVersion}`
+                    : `Latest: ${settings.data.latestVersion}`
+                  : "Not checked yet."}
+              </span>
+            </div>
+            <div class="control">
+              <button
+                class="switch"
+                class:on={settings.data.updateCheck}
+                role="switch"
+                aria-checked={settings.data.updateCheck}
+                aria-label="Check for updates automatically"
+                onclick={() => settings.set("updateCheck", !settings.data.updateCheck)}
+              >
+                <span></span>
+              </button>
+              <button class="btn" onclick={() => void checkUpdates(true)} disabled={checking}>
+                {checking ? "Checking…" : "Check now"}
+              </button>
+              <button class="btn" onclick={() => openUrl(RELEASES_URL)}>Releases</button>
+            </div>
+          </div>
+          {#if updateNote}<p class="note">{updateNote}</p>{/if}
+
+          <div class="row">
+            <div class="meta">
+              <span class="label">System</span>
+              <span class="hint">{system ? `${system.os} · ${system.build}` : "Reading…"}</span>
+            </div>
+            <div class="control">
+              <button class="btn" onclick={copyDiagnostics}>Copy info</button>
+            </div>
+          </div>
+
+          {#if system}
+            <div class="keys">
+              <div class="key-row">
+                <span class="key-action">CPU</span>
+                <span>{system.cpu} · {system.cores} cores</span>
+              </div>
+              <div class="key-row">
+                <span class="key-action">Memory</span>
+                <span>{formatBytes(system.memory)}</span>
+              </div>
+              <div class="key-row">
+                <span class="key-action">WebView2</span>
+                <span>{system.webview2 ?? "Unknown"}</span>
+              </div>
+              <div class="key-row">
+                <span class="key-action">Architecture</span>
+                <span>{system.arch}</span>
+              </div>
+            </div>
+          {/if}
+
+          <div class="keys">
+            <div class="key-row">
+              <span class="key-action">Credits</span>
+              <span>
+                Tauri, Svelte, Rust, Fontsource (Inter, Geist, IBM Plex Sans, JetBrains Mono)
+              </span>
+            </div>
+            <div class="key-row">
+              <span class="key-action">Licenses</span>
+              <span>MIT · bundled fonts SIL OFL 1.1</span>
+            </div>
+          </div>
+
           <p class="note">
-            Local-first by design: no account, no telemetry, no network calls. File contents never
-            leave this machine.
-          </p>
-          <p class="note">
-            Shell icons, Mica and the Recycle Bin come from Windows. Mica requires Windows 11;
-            Windows 10 falls back to solid surfaces.
+            Local-first: no account or telemetry. The only network request is the optional GitHub
+            update check.
           </p>
         </section>
       {/if}
@@ -647,7 +1019,7 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 10px 16px;
+    padding: 12px 18px;
     border-bottom: 1px solid var(--border);
   }
 
@@ -667,13 +1039,14 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 16px;
+    padding: 18px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 16px;
   }
 
   .group {
+    flex: 0 0 auto;
     border: 1px solid var(--border);
     border-radius: 10px;
     background: color-mix(in srgb, var(--bg-panel) 70%, transparent);
@@ -682,7 +1055,7 @@
 
   .group h2 {
     margin: 0;
-    padding: 10px 14px;
+    padding: 10px 16px;
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.06em;
@@ -696,10 +1069,11 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 18px;
-    padding: 10px 14px;
+    gap: 16px;
+    padding: 12px 16px;
     border-top: 1px solid var(--border);
     flex-wrap: wrap;
+    row-gap: 8px;
   }
 
   .row:first-of-type {
@@ -710,8 +1084,8 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    min-width: 160px;
-    flex: 1;
+    min-width: 0;
+    flex: 1 1 240px;
   }
 
   .label {
@@ -728,12 +1102,37 @@
   .control {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 8px;
-    flex: none;
+    flex: 0 0 auto;
+    max-width: 60%;
+    flex-wrap: wrap;
+    row-gap: 6px;
   }
 
   .control.wide {
-    min-width: 180px;
+    min-width: 0;
+  }
+
+  .scale-control {
+    gap: 10px;
+  }
+
+  .scale-value {
+    min-width: 46px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-input);
+    color: var(--text-dim);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .scale-value:hover {
+    border-color: var(--border-strong);
+    color: var(--text);
   }
 
   .accent-control {
@@ -828,7 +1227,8 @@
   }
 
   .range {
-    width: 180px;
+    width: 160px;
+    max-width: 100%;
     accent-color: var(--accent);
   }
 
@@ -837,14 +1237,111 @@
     flex-direction: column;
   }
 
+  .key-group-title {
+    padding: 10px 14px 4px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+  }
+
+  .binding {
+    display: inline-flex;
+    align-items: center;
+    min-width: 110px;
+    justify-content: flex-end;
+    font-size: 10.5px;
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+  }
+
+  .btn.tiny {
+    height: 22px;
+    padding: 0 8px;
+    font-size: 10.5px;
+    flex: none;
+  }
+
+  .macro {
+    padding: 10px 14px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .macro-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .macro-head .label {
+    flex: 1;
+  }
+
+  .macro-steps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-height: 20px;
+    align-items: center;
+  }
+
+  .step {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 6px 3px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-input);
+    font-size: 10.5px;
+    color: var(--text-dim);
+  }
+
+  .step button {
+    color: var(--text-faint);
+    font-size: 12px;
+    line-height: 1;
+    padding: 0 2px;
+  }
+
+  .step button:hover {
+    color: var(--text);
+  }
+
+  .macro-add {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .macro-add .select {
+    height: 24px;
+    min-width: 190px;
+    font-size: 10.5px;
+  }
+
+  .error {
+    margin: 8px 14px 0;
+    font-size: 11px;
+    color: var(--danger);
+  }
+
   .key-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: 10px;
     padding: 7px 14px;
     border-top: 1px solid var(--border);
     font-size: 12px;
+    flex-wrap: wrap;
+    row-gap: 6px;
   }
 
   .key-row:first-child {
@@ -855,17 +1352,6 @@
     color: var(--text-dim);
   }
 
-  kbd {
-    font-family: var(--font-ui);
-    font-size: 10.5px;
-    color: var(--text-dim);
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 2px 6px;
-    background: var(--bg-input);
-    white-space: nowrap;
-  }
-
   .note {
     margin: 0;
     padding: 10px 14px 14px;
@@ -874,10 +1360,15 @@
     color: var(--text-faint);
   }
 
-  .about-line {
-    margin: 12px 14px 0;
-    font-size: 12px;
-    color: var(--text-dim);
+  @media (max-width: 900px) {
+    .row {
+      align-items: flex-start;
+    }
+
+    .control {
+      max-width: 100%;
+      justify-content: flex-start;
+    }
   }
 
   @media (max-width: 620px) {

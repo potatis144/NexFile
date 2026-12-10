@@ -17,6 +17,13 @@ export type ConflictDefault = "ask" | "replace" | "skip" | "keep";
 export type DragAction = "move" | "copy";
 export type StartPanes = 1 | 2 | 4;
 
+export interface MacroDef {
+  id: string;
+  name: string;
+  steps: string[];
+  keys: string[];
+}
+
 export interface FavoriteItem {
   path: string;
   label: string;
@@ -50,6 +57,14 @@ export interface SettingsData {
   restoreSession: boolean;
   watchChanges: boolean;
   startPanes: StartPanes;
+  integrationNoticeShown: boolean;
+  uiScale: number;
+  updateCheck: boolean;
+  lastUpdateCheck: number;
+  latestVersion: string;
+  updateNotified: string;
+  keybindings: Record<string, string[]>;
+  macros: MacroDef[];
   lastPath: string;
   favorites: FavoriteGroup[];
 }
@@ -109,6 +124,14 @@ function defaults(): SettingsData {
     restoreSession: true,
     watchChanges: true,
     startPanes: 2,
+    integrationNoticeShown: false,
+    uiScale: 1,
+    updateCheck: true,
+    lastUpdateCheck: 0,
+    latestVersion: "",
+    updateNotified: "",
+    keybindings: {},
+    macros: [],
     lastPath: "",
     favorites: [],
   };

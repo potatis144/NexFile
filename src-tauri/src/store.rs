@@ -1,13 +1,31 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-fn state_dir() -> Result<PathBuf, String> {
+const DATA_DIR: &str = "NexFileData";
+const LEGACY_DIR: &str = "NexFile";
+
+pub(crate) fn state_dir() -> Result<PathBuf, String> {
     let base = dirs::data_local_dir().ok_or_else(|| "Could not resolve local app data".to_string())?;
-    let dir = base.join("NexFile");
+    let dir = base.join(DATA_DIR);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    migrate_legacy(&base, &dir);
     Ok(dir)
+}
+
+fn migrate_legacy(base: &Path, dir: &Path) {
+    let legacy = base.join(LEGACY_DIR);
+    if legacy == dir || !legacy.is_dir() {
+        return;
+    }
+    for name in ["settings.json", "session.json", "integration-backup.json"] {
+        let source = legacy.join(name);
+        let target = dir.join(name);
+        if source.is_file() && !target.exists() {
+            let _ = fs::copy(&source, &target);
+        }
+    }
 }
 
 fn state_file(name: &str) -> Result<PathBuf, String> {
