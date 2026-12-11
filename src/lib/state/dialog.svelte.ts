@@ -1,13 +1,21 @@
 import type { ConflictPolicy } from "../ipc/api";
 
+export interface DialogChoice {
+  id: string;
+  label: string;
+  extension?: string;
+}
+
 export type DialogRequest =
   | {
       kind: "prompt";
       title: string;
       label: string;
       value: string;
+      placeholder?: string;
       submitLabel: string;
       selectStem: boolean;
+      choices?: DialogChoice[];
       onSubmit: (value: string) => void;
     }
   | {
@@ -32,8 +40,10 @@ class DialogStore {
     title: string;
     label?: string;
     value?: string;
+    placeholder?: string;
     submitLabel?: string;
     selectStem?: boolean;
+    choices?: DialogChoice[];
     onSubmit: (value: string) => void;
   }) {
     this.current = {
@@ -41,8 +51,10 @@ class DialogStore {
       title: options.title,
       label: options.label ?? "Name",
       value: options.value ?? "",
+      placeholder: options.placeholder,
       submitLabel: options.submitLabel ?? "OK",
       selectStem: options.selectStem ?? false,
+      choices: options.choices,
       onSubmit: options.onSubmit,
     };
   }

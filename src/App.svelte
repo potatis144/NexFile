@@ -8,6 +8,7 @@
     copyCurrentPath,
     copySelection,
     deleteSelection,
+    newFile,
     newFolder,
     pasteInto,
     renameEntry,
@@ -224,6 +225,7 @@
     void getCurrentWindow()
       .onDragDropEvent((event) => {
         if (event.payload.type !== "drop") return;
+        if (drag.outbound) return;
         const { paths, position } = event.payload;
         if (!paths.length) return;
         const scale = window.devicePixelRatio || 1;
@@ -520,6 +522,9 @@
         break;
       case "new-folder":
         if (filesTab) newFolder(filesTab);
+        break;
+      case "new-file":
+        if (filesTab) newFile(filesTab);
         break;
       case "select-all":
         if (filesTab) void filesTab.selectAll();

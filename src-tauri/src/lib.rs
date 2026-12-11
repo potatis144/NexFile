@@ -1,4 +1,5 @@
 mod archivers;
+mod dragout;
 mod icons;
 mod integration;
 mod listing;
@@ -115,6 +116,7 @@ pub fn run() {
             listing::close_listing,
             icons::get_icon,
             ops::create_folder,
+            ops::create_file,
             ops::rename_path,
             ops::delete_paths,
             ops::check_conflicts,
@@ -134,6 +136,7 @@ pub fn run() {
             integration::initial_path,
             watch::watch_path,
             watch::unwatch_path,
+            dragout::start_drag_out,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NexFile");

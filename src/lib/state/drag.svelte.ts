@@ -4,6 +4,7 @@ class DragStore {
   y = $state(0);
   count = $state(0);
   over = $state<string | null>(null);
+  outbound = false;
   paths: string[] = [];
 
   begin(paths: string[]) {

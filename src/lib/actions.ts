@@ -1,6 +1,7 @@
 import {
   checkConflicts,
   createArchive,
+  createFile,
   createFolder,
   deletePaths,
   extractArchive,
@@ -202,6 +203,33 @@ export function newFolder(tab: Tab) {
   });
 }
 
+const FILE_TYPES = [
+  { id: "blank", label: "Blank file" },
+  { id: "txt", label: "Text document", extension: ".txt" },
+  { id: "md", label: "Markdown", extension: ".md" },
+  { id: "json", label: "JSON", extension: ".json" },
+  { id: "html", label: "HTML", extension: ".html" },
+  { id: "csv", label: "CSV", extension: ".csv" },
+  { id: "bat", label: "Batch script", extension: ".bat" },
+];
+
+export function newFile(tab: Tab) {
+  dialog.prompt({
+    title: "New file",
+    label: "File name",
+    value: "",
+    placeholder: "notes.txt",
+    submitLabel: "Create",
+    selectStem: false,
+    choices: FILE_TYPES,
+    onSubmit: (value) => {
+      void createFile(tab.path, value)
+        .then(() => tab.refresh())
+        .catch((error) => ui.notify(message(error, "Could not create the file")));
+    },
+  });
+}
+
 function copyPaths(entries: Entry[]) {
   const text = entries.map((entry) => entry.path).join("\r\n");
   void copyText(text).then((ok) => {
@@ -370,6 +398,7 @@ export function selectionMenu(tab: Tab): MenuItem[] {
 
 export function backgroundMenu(tab: Tab): MenuItem[] {
   return [
+    { label: "New file", shortcut: "Ctrl+N", run: () => newFile(tab) },
     { label: "New folder", shortcut: "Ctrl+Shift+N", run: () => newFolder(tab) },
     { label: "Paste", shortcut: "Ctrl+V", run: () => void pasteInto(tab) },
     { separator: true },

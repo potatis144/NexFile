@@ -87,6 +87,22 @@ pub fn create_folder(parent: String, name: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+pub fn create_file(parent: String, name: String) -> Result<String, String> {
+    let name = validate_name(&name)?;
+    let base = fs_path(&parent);
+    let target = base.join(&name);
+    if target.exists() {
+        return Err(format!("{name} already exists in this folder"));
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(|e| format!("Could not create {name}: {e}"))?;
+    Ok(join_display(&parent, &name))
+}
+
+#[tauri::command]
 pub fn rename_path(path: String, new_name: String) -> Result<String, String> {
     let name = validate_name(&new_name)?;
     let source = fs_path(&path);
@@ -690,6 +706,21 @@ mod tests {
         assert_eq!(report.deleted.len(), 1);
         assert!(report.failed.is_empty());
         assert!(!Path::new(&renamed).exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn creates_files_and_rejects_duplicates() {
+        let base =
+            std::env::temp_dir().join(format!("nexfile-create-file-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let created = create_file(base.to_string_lossy().to_string(), "notes.txt".into()).unwrap();
+        assert!(Path::new(&created).is_file());
+        assert_eq!(fs::metadata(&created).unwrap().len(), 0);
+        assert!(create_file(base.to_string_lossy().to_string(), "notes.txt".into()).is_err());
 
         let _ = fs::remove_dir_all(&base);
     }

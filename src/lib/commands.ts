@@ -32,6 +32,7 @@ export const COMMANDS: CommandDef[] = [
   { id: "delete-permanent", label: "Delete permanently", group: "Files", defaults: ["Shift+Delete"], scope: "files" },
   { id: "rename", label: "Rename", group: "Files", defaults: ["F2"], scope: "files" },
   { id: "new-folder", label: "New folder", group: "Files", defaults: ["Ctrl+Shift+N"], scope: "files" },
+  { id: "new-file", label: "New file", group: "Files", defaults: ["Ctrl+N"], scope: "files" },
   { id: "select-all", label: "Select all", group: "Files", defaults: ["Ctrl+A"], scope: "files" },
   { id: "filter", label: "Filter folder", group: "Files", defaults: ["Ctrl+F"], scope: "global" },
   { id: "edit-path", label: "Edit path", group: "Files", defaults: ["Ctrl+L"], scope: "global" },

@@ -7,8 +7,9 @@
     selectionOf,
     transferPaths,
   } from "../actions";
-  import type { Entry, SortKey } from "../ipc/api";
+  import { startDragOut, type Entry, type SortKey } from "../ipc/api";
   import { clipboard } from "../state/clipboard.svelte";
+  import { dialog } from "../state/dialog.svelte";
   import { drag } from "../state/drag.svelte";
   import { icons } from "../state/icons.svelte";
   import { settings } from "../state/settings.svelte";
@@ -69,10 +70,12 @@
     onready({ focus: () => scroller?.focus() });
     window.addEventListener("pointermove", onWindowPointerMove);
     window.addEventListener("pointerup", onWindowPointerUp);
+    window.addEventListener("pointerout", onWindowPointerOut);
     window.addEventListener("pointercancel", cancelPointer);
     return () => {
       window.removeEventListener("pointermove", onWindowPointerMove);
       window.removeEventListener("pointerup", onWindowPointerUp);
+      window.removeEventListener("pointerout", onWindowPointerOut);
       window.removeEventListener("pointercancel", cancelPointer);
     };
   });
@@ -142,9 +145,43 @@
     }
     drag.x = event.clientX;
     drag.y = event.clientY;
+    if (
+      event.clientX < 0 ||
+      event.clientY < 0 ||
+      event.clientX > window.innerWidth ||
+      event.clientY > window.innerHeight
+    ) {
+      void startNativeDrag([...drag.paths], dragMode(event));
+      return;
+    }
     const element = document.elementFromPoint(event.clientX, event.clientY) as HTMLElement | null;
     const drop = element?.closest<HTMLElement>("[data-drop-path]");
     drag.over = drop?.dataset.dropPath ?? null;
+  }
+
+  function onWindowPointerOut(event: PointerEvent) {
+    if (!pointer || !drag.active || event.relatedTarget) return;
+    void startNativeDrag([...drag.paths], dragMode(event));
+  }
+
+  function dragMode(event: PointerEvent): "move" | "copy" {
+    const base = settings.data.dragAction;
+    const move = base === "move" ? !event.ctrlKey : event.ctrlKey;
+    return move ? "move" : "copy";
+  }
+
+  async function startNativeDrag(paths: string[], mode: "move" | "copy") {
+    if (drag.outbound || !paths.length) return;
+    drag.outbound = true;
+    cancelPointer();
+    try {
+      await startDragOut(paths, mode);
+    } catch {
+      ui.notify("Could not drag these items out");
+    } finally {
+      drag.outbound = false;
+      drag.reset();
+    }
   }
 
   function onWindowPointerUp(event: PointerEvent) {
@@ -250,6 +287,7 @@
   }
 
   function onKeydown(event: KeyboardEvent) {
+    if (dialog.current) return;
     const key = event.key;
     const control = event.ctrlKey || event.metaKey;
 

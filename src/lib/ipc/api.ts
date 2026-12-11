@@ -114,6 +114,12 @@ export interface TransferDone {
 export const createFolder = (parent: string, name: string) =>
   invoke<string>("create_folder", { parent, name });
 
+export const createFile = (parent: string, name: string) =>
+  invoke<string>("create_file", { parent, name });
+
+export const startDragOut = (paths: string[], mode: "move" | "copy") =>
+  invoke<void>("start_drag_out", { paths, mode });
+
 export const renamePath = (path: string, newName: string) =>
   invoke<string>("rename_path", { path, newName });
 

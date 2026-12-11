@@ -63,12 +63,14 @@ npm run tauri build
   defaults, drag default, session/watcher toggles, start layout, sidebar
   width, rebindable shortcuts, macros, integration, config folder, reset
 - Light/dark themes following Windows, Windows accent or a custom accent
-- New folder, rename, delete to Recycle Bin, permanent delete with confirmation
+- New file with type presets (blank, text, Markdown, JSON, HTML, CSV, batch), new folder,
+  rename, delete to Recycle Bin, permanent delete with confirmation
 - Copy/cut/paste with real `CF_HDROP` clipboard interop in both directions
 - Transfer engine with progress, speed, ETA, pause, cancel and error reporting
 - Conflict handling: replace, skip, or keep both, applied to the whole batch
 - Context menu on items and empty space
-- Drag and drop between panes and from Explorer into either pane or a folder
+- Drag and drop between panes, from Explorer into either pane or a folder, and out to
+  Explorer, the desktop, browsers or other apps
 - Fixed **Open with** (`SHOpenWithDialog`) and **Properties** (`SHObjectProperties`)
 - NexFile properties panel with SHA-256, attributes, timestamps and link target
 - Rebindable shortcuts, command macros, and browser-style mouse back/forward buttons
@@ -99,6 +101,7 @@ npm run tauri build
 | `F2` | Rename |
 | `Delete` / `Shift+Delete` | Recycle / delete permanently |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / cut / paste |
+| `Ctrl+N` | New file |
 | `Ctrl+Shift+N` | New folder |
 | `Ctrl+Shift+H` | Toggle hidden items |
 | `Ctrl+Alt+T` | Open terminal here |
@@ -146,7 +149,8 @@ src/lib/ipc/api.ts              typed Tauri command wrappers
 src/lib/util/                   path math, formatting, fuzzy matching, clipboard
 src-tauri/src/listing.rs        directory reads, natural sort, paged listing cache
 src-tauri/src/archivers.rs      WinRAR/7-Zip detection and actions
-src-tauri/src/ops.rs            folder/rename/delete, transfer engine, clipboard files
+src-tauri/src/ops.rs            file/folder create, rename, delete, transfer engine, clipboard files
+src-tauri/src/dragout.rs        Windows shell drag-out (CF_HDROP) to the desktop and other apps
 src-tauri/src/icons.rs          shell icon extraction (HICON -> PNG data URI)
 src-tauri/src/system.rs         drives, known folders, open/reveal/terminal/appearance
 src-tauri/src/watch.rs          debounced non-recursive folder watcher
@@ -171,8 +175,8 @@ and stream progress events to the panel.
   `THIRD_PARTY_LICENSES.md` and are bundled with the installer.
 - Fonts: Segoe UI Variable ships with Windows; Inter, Geist, IBM Plex Sans and
   JetBrains Mono are bundled through Fontsource.
-- Miller columns, dragging out to Explorer, the native "More options" shell menu (WinRAR,
-  7-Zip and other shell extensions) and archive handling are still open.
+- Miller columns, the native "More options" shell menu (WinRAR, 7-Zip and other shell
+  extensions) and archive handling are still open.
 
 ## License
 
