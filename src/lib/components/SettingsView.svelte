@@ -47,7 +47,7 @@
   let section = $state<SectionId>("appearance");
   let query = $state("");
 
-  let currentVersion = $state("0.2.0");
+  let currentVersion = $state("0.3.0");
   let system = $state<SystemInfo | null>(null);
   let checking = $state(false);
   let updateNote = $state("");
@@ -67,7 +67,7 @@
   );
 
   onMount(async () => {
-    currentVersion = await getVersion().catch(() => "0.2.0");
+    currentVersion = await getVersion().catch(() => "0.3.0");
     system = await systemInfo().catch(() => null);
     if (settings.data.latestVersion) {
       updateNote = isNewer(settings.data.latestVersion, currentVersion)

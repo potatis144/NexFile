@@ -59,7 +59,7 @@
   let drives = $state<Drive[]>([]);
   let ready = $state(false);
   let paletteOpen = $state(false);
-  let appVersion = $state("0.2.0");
+  let appVersion = $state("0.3.0");
   let pendingExternalPath: string | null = null;
   const paneApis = new Map<string, PaneApi>();
 
@@ -115,7 +115,7 @@
       drives = driveList;
       if (known) settings.initFavorites(known);
       void archivers.load();
-      appVersion = await getVersion().catch(() => "0.2.0");
+      appVersion = await getVersion().catch(() => "0.3.0");
       const session = settings.data.restoreSession
         ? await loadState<SessionSnapshot>("session").catch(() => null)
         : null;
